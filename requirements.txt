@@ -1,0 +1,2 @@
+# Classical pipeline and evaluation. The versions live in pyproject.toml.
+-e .

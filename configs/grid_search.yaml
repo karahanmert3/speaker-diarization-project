@@ -1,0 +1,12 @@
+# Values to try with `diarize grid-search`. Every combination is run (here 3 x 3 x 2 x 3 = 54).
+# Tune on one recording and report results on others.
+
+change_detection:
+  cosine_threshold: [0.28, 0.33, 0.38]
+  bic_penalty: [0.6, 0.8, 1.0]
+
+segmentation:
+  min_segment_duration: [0.5, 0.8]
+
+post_processing:
+  flip_threshold_sec: [0.5, 0.8, 1.2]

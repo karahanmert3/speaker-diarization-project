@@ -1,0 +1,3 @@
+# NVIDIA NeMo baseline. Use a separate environment from pyannote. A GPU is recommended.
+-e .
+nemo_toolkit[asr]>=2.5,<3

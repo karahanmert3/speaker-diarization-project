@@ -1,0 +1,9 @@
+# Settings of the original project script where they differ from default.yaml:
+# audio is used at its recorded level, and the covariance is part of the descriptor.
+# Results are close to that script but not identical, see docs/CHANGES.md.
+
+preprocessing:
+  level_target_db: null
+
+clustering:
+  use_covariance: true

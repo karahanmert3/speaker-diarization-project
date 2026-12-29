@@ -1,0 +1,537 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage{setspace}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{microtype}
+\usepackage{xurl}
+\usepackage{hyperref}
+\onehalfspacing
+\captionsetup{font={small,stretch=1}}
+\graphicspath{{figures/}}
+
+\title{Comparative Speaker Segmentation and Diarization Using Classical Signal Processing and
+Neural Approaches}
+\author{Yusuf Ali Gündoğdu\\Mert Karahan\\[2pt]
+Department of Electrical and Electronics Engineering\\Boğaziçi University\\
+EE 578 -- Speech Processing}
+\date{June 2, 2026\\[2pt]\normalsize Revised December 29, 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Speaker diarization aims to determine ``who spoke when'' in a multi-speaker recording. In this project, we compare a classical signal-processing-based diarization pipeline with two pretrained neural diarization baselines, \texttt{pyannote.audio} and NVIDIA NeMo. The classical approach incorporates spectral-gating noise cancellation, voice activity detection, MFCC feature extraction, cosine-distance and BIC-based speaker change detection, segment-level representation using mean and standard-deviation statistics, clustering, silence refinement, and speaker-flip post-processing. The systems are evaluated on a mixed set of recordings, including cropped AMI meeting clips, clean self-recorded conversations, noisy self-recorded conversations, and denoised versions of the noisy recordings. Ground-truth speaker labels are obtained using Praat annotation for the custom recordings and available manual annotations for the AMI clips where applicable. Evaluation against the ground truth of a two-speaker recording of about 200\,s shows that NeMo achieves the highest segment accuracy (91.0\%) and duration-weighted correct ratio (93.7\%), followed by pyannote (87.2\%, 88.1\%), with the classical pipeline ranking third (78.2\%, 73.1\%). These results demonstrate the accuracy advantage of pretrained neural diarization systems while also showing that a carefully tuned classical MFCC-based pipeline remains a transparent and useful baseline for controlled, low-resource, and noisy diarization scenarios. This revised version corrects errors in the text and adds an evaluation of a revised classical pipeline on public recordings.
+\end{abstract}
+\newpage
+\tableofcontents
+\newpage
+
+\section{Introduction}
+Speaker diarization is the task of partitioning an audio recording into speaker-homogeneous regions and assigning a speaker label to each region. The problem is commonly summarised as determining ``who spoke when'' in a recording. It is widely used in meeting transcription, podcast indexing, call-centre analytics, conversational AI, and speech-archive organisation.
+
+Traditional diarization systems rely on signal-processing features and statistical decision rules. They are interpretable and computationally efficient but may be sensitive to background noise, reverberation, short speaker turns, and overlapping speech. Modern neural systems use pretrained speech activity, segmentation, and speaker embedding models. These systems are often more robust but less transparent and more computationally demanding.
+
+This project compares classical and neural diarization paradigms. A classical MFCC-based diarization pipeline is implemented and extended with a spectral-gating noise cancellation stage to improve accuracy under noisy recording conditions. Two pretrained neural diarization systems, pyannote.audio and NVIDIA NeMo, are used as neural baselines. All systems are evaluated on short real-world voice recordings collected by the authors, with ground-truth speaker labels produced in Praat. The outputs are converted into a common CSV format and evaluated using a custom comparison script that measures time overlap, speaker-label agreement, segment duration statistics, and duration-weighted correctness.
+
+\section{Related Work and Benchmark Accuracy of Neural Systems}\label{sec:related}
+To place the results of this project in context, we review the published benchmark accuracy figures for two widely used neural diarization systems: \texttt{pyannote.audio} and NVIDIA NeMo diarization. We also discuss the known sources of non-ideality that prevent these systems from achieving perfect accuracy in practice.
+
+\subsection{Evaluation Metric: Diarization Error Rate}
+The standard metric for speaker diarization is the Diarization Error Rate (DER), defined as
+\begin{equation}\label{eq:der}
+\text{DER} = \frac{T_{\text{missed}} + T_{\text{false alarm}} + T_{\text{confusion}}}{T_{\text{total speech}}},
+\end{equation}
+
+where $T_{\text{missed}}$ is the duration of speech that was not detected, $T_{\text{false alarm}}$ is the duration of non-speech that was labelled as speech, and $T_{\text{confusion}}$ is the duration of speech that was attributed to the wrong speaker. DER is typically reported as a percentage, and lower values indicate better performance.
+
+\subsection{pyannote.audio}
+\texttt{pyannote.audio}~\cite{pyannote} is an open-source Python library that provides neural building blocks for speaker diarization. The version-2.1 pipeline combines a neural segmentation model with a speaker embedding model (typically ECAPA-TDNN~\cite{ecapa}) and agglomerative clustering. Table~\ref{tab:pyannote} summarises the out-of-the-box DER figures reported by Bredin~\cite{pyannote21} on standard benchmark datasets.
+
+\begin{table}[ht]
+\centering
+\caption{Out-of-the-box DER (\%, lower is better) of \texttt{pyannote.audio} 2.1 on standard benchmarks. Results include overlapping speech and use a 0.25\,s collar except where noted. Source: Bredin~\cite{pyannote21} and the pyannote HuggingFace model card~\cite{modelcard}.}\label{tab:pyannote}
+\small\setstretch{1}
+\begin{tabular}{lrrrr}
+\toprule
+Dataset & Miss\% & FA\% & Conf.\% & DER\%\\
+\midrule
+AMI (headset, only words) & 9.51 & 4.48 & 4.91 & 18.91\\
+AMI (array1 ch.1, only words) & 17.78 & 4.11 & 5.23 & 27.12\\
+CALLHOME (part 2) & 13.72 & 6.30 & 12.35 & 32.37\\
+VoxConverse (v0.3) & 2.88 & 4.42 & 3.94 & 11.24\\
+DIHARD 3 (full) & 8.41 & 10.50 & 8.03 & 26.94\\
+REPERE (phase 2) & 2.49 & 2.23 & 3.45 & 8.17\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A more recent commercial evaluation aggregated across 196.6 hours of multilingual audio (English, Mandarin, German, Japanese, Spanish) found that PyannoteAI achieves the best overall performance at 11.2\% DER among evaluated systems~\cite{benchmarking}.
+
+\subsection{NVIDIA NeMo Diarization}
+NVIDIA NeMo is an open-source toolkit that provides neural speech-processing models, including speaker diarization pipelines. In this project, NeMo was used as a second neural baseline in addition to pyannote.audio. Unlike the classical MFCC-based system implemented in this project, the NeMo baseline uses pretrained neural components for speech activity detection and speaker representation, followed by a clustering-based diarization stage.
+
+The NeMo baseline was implemented using the \texttt{ClusteringDiarizer} module. The input recordings were first converted to mono 16\,kHz WAV format using \texttt{ffmpeg}. A JSON manifest file was then created for each recording, specifying the audio path, duration, and known number of speakers. Since the number of speakers in the evaluation recordings was known in advance, oracle speaker-count information was supplied to the clustering stage. The resulting diarization output was exported in RTTM format and then converted to the common CSV format used by the evaluation pipeline:
+\begin{center}
+\texttt{start, end, speaker}.
+\end{center}
+
+The purpose of including NeMo is not to treat it as perfect ground truth, but to provide an additional pretrained neural reference system. Comparing the classical pipeline against both pyannote.audio and NeMo makes it possible to distinguish errors that are specific to the classical MFCC-based method from regions where modern neural diarization systems also disagree.
+
+\begin{table}[ht]
+\centering
+\caption{Role of NVIDIA NeMo in the experimental comparison.}
+\small\setstretch{1}
+\begin{tabular}{ll}
+\toprule
+Property & Description\\
+\midrule
+Toolkit & NVIDIA NeMo\\
+Diarization module & \texttt{ClusteringDiarizer}\\
+Input format & Mono 16\,kHz WAV\\
+Speaker count & Provided as known metadata\\
+Output format & RTTM, converted to CSV\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Sources of Non-Ideality in Neural Diarization Systems}
+Although pretrained neural diarization systems usually perform well on benchmark datasets, their outputs should not be treated as perfect ground truth. In this project, pyannote.audio and NVIDIA NeMo are used as neural baselines, and their results are interpreted together with the manually annotated reference labels.
+
+Several factors can reduce diarization performance under real recording conditions. First, overlapping speech remains difficult because a system may detect only the dominant speaker or assign the entire overlap region to a single speaker. In this project, overlap regions were simplified by assigning the perceptually dominant speaker when necessary, but this still leaves some ambiguity in the reference labels.
+
+Second, pretrained models may suffer from domain mismatch. Recordings with different languages, microphones, rooms, speaking styles, or background noise may not match the data used during training. This is especially relevant for the custom Turkish recordings and noisy real-world clips used in this project.
+
+Third, short turns and back-channel utterances are difficult to detect reliably. Very brief responses or interruptions can be merged into neighbouring segments or removed as non-speech. This issue affects both neural systems and the classical MFCC-based pipeline, although the classical system is especially sensitive to change-detection thresholds.
+
+Finally, diarization results depend on evaluation and configuration choices, such as collar duration, overlap handling, VAD thresholds, post-processing settings, and whether the number of speakers is known. In this project, the known speaker count was provided to the NeMo clustering pipeline, which makes the comparison more controlled but does not test fully blind speaker-count estimation.
+
+For these reasons, disagreement between the classical pipeline and a neural baseline does not automatically imply that the classical output is wrong. The main evaluation therefore compares all systems against the available ground-truth annotations, while pairwise system agreement is reported only as supporting information.
+
+\section{Dataset}
+The evaluation data used in this project consists of both standard meeting recordings and custom real-world recordings. This mixed dataset was chosen to test the diarization systems under different acoustic conditions, ranging from relatively clean controlled speech to noisy real-world environments.
+
+Three types of recordings were used. First, cropped segments from the AMI Meeting Corpus were used to evaluate the systems on realistic multi-speaker meeting speech. Instead of using full-length AMI meetings, shorter clips were extracted to reduce computational cost and make manual inspection easier. These clips preserve the natural meeting structure of AMI, including turn-taking, short speaker turns, and occasional overlap.
+
+Second, clean self-recorded conversations were collected by the authors. These recordings contain a small number of known speakers and were recorded under relatively controlled acoustic conditions. They were useful for testing whether the classical MFCC-based pipeline could correctly perform speaker segmentation and clustering when background noise was limited.
+
+Third, noisy self-recorded conversations were collected in everyday environments with strong background noise, such as crowded public places and market-like settings. These recordings were included to test robustness under challenging acoustic conditions. For these noisy recordings, denoised versions were also generated using the spectral-gating noise cancellation stage. Comparing the original noisy recordings with their denoised versions allowed us to examine whether noise reduction improved voice activity detection, segmentation, and speaker-label consistency.
+
+\subsection{Recording Conditions}
+The recordings vary in microphone-to-speaker distance, background noise level, and number of active speakers. The AMI clips represent meeting-style speech, while the self-recorded clips provide controlled clean speech and more challenging noisy speech. The noisy recordings contain environmental sounds such as crowd noise, room ambience, and market-like background activity, which can interfere with VAD and distort MFCC features.
+
+All recordings were converted to mono 16\,kHz WAV format before being processed by the classical pipeline, pyannote.audio, and NVIDIA NeMo. Using the same audio format for all systems ensured that differences in performance were caused by the diarization methods rather than by sampling-rate or channel differences.
+
+The denoised versions of the noisy recordings were not treated as independent datasets with different speaker content. Instead, they were treated as processed versions of the same recordings. This made it possible to compare the effect of preprocessing while keeping the speaker content and timing structure unchanged.
+
+\subsection{Ground-Truth Annotation}
+Ground-truth speaker labels were produced manually using Praat~\cite{praat}, a widely used software tool for phonetic analysis and speech annotation. For the custom recordings, a TextGrid file was created with speaker-labelled intervals. The annotator listened to each recording and manually marked the start time, end time, and speaker identity of each speech segment.
+
+For AMI recordings, the available AMI manual annotations were used where applicable. Since only cropped AMI segments were evaluated, the corresponding annotation times were aligned with the selected audio intervals. All ground-truth annotations were converted to the common CSV format used by the evaluation pipeline:
+\begin{center}
+\texttt{start, end, speaker}.
+\end{center}
+
+This annotation procedure provides a consistent reference for comparing the classical pipeline, pyannote.audio, and NVIDIA NeMo. However, manual annotation still involves uncertainty, especially at quiet speech boundaries and during overlapping speech. In this project, overlapping speech was simplified by assigning the interval to the perceptually dominant speaker when necessary.
+
+\section{Classical MFCC-Based Diarization Pipeline}
+The classical diarization pipeline consists of the following stages:
+
+\begin{figure}[ht]
+\centering
+\small\setstretch{1}
+\fbox{\parbox{0.7\linewidth}{\centering
+Audio Signal\\$\downarrow$\\Preprocessing\\$\downarrow$\\Noise Cancellation (Spectral Gating)\\$\downarrow$\\Loudness Normalisation (revised implementation)\\$\downarrow$\\Voice Activity Detection\\$\downarrow$\\MFCC Feature Extraction\\$\downarrow$\\Speaker Change Detection\\$\downarrow$\\Segmentation\\$\downarrow$\\Clustering\\$\downarrow$\\Post-processing\\$\downarrow$\\Diarization Output}}
+\caption{Overview of the classical diarization pipeline, with noise cancellation stage.}
+\end{figure}
+
+\subsection{Preprocessing}
+All recordings are converted to mono and resampled to 16\,kHz. Short-time analysis is performed using 25\,ms frames and a 10\,ms hop size. These parameters are standard in speech processing because speech can be considered approximately stationary over short windows.
+
+\subsection{Noise Cancellation}\label{sec:noise}
+A pre-processing noise cancellation stage is applied before VAD and feature extraction. This stage is essential for the real-world recordings used in this project, which contain varying levels of background noise that would otherwise degrade VAD accuracy and MFCC-based speaker clustering.
+
+The implemented method uses spectral gating~\cite{noisereduce}, a form of frequency-domain noise gate. The algorithm computes a short-time Fourier transform (STFT) of the input signal and estimates the noise floor from a representative quiet segment (or, in stationary mode, from the global statistics of the signal). A frequency-varying threshold mask is then computed and applied to attenuate noise components below the estimated floor.
+
+Formally, let $X(t,f)$ denote the complex STFT of the noisy signal. The noise floor estimate $\hat{N}(f)$ is obtained from a noise-only reference region of length $T_n$ frames:
+\begin{equation}
+\hat{N}(f) = \frac{1}{T_n}\sum_{t\in\mathcal{T}_n} |X(t,f)|^2 .
+\end{equation}
+
+A smoothed mask $M(t,f)\in[0,1]$ is derived by comparing the instantaneous power $|X(t,f)|^2$ against a threshold $\theta\hat{N}(f)$, where $\theta$ is a tunable sensitivity parameter:
+\begin{equation}
+M(t,f) = \frac{1}{1+\exp\left(-k\left(|X(t,f)|^2-\theta\hat{N}(f)\right)\right)},
+\end{equation}
+
+where $k$ controls the sharpness of the gate. The enhanced signal is reconstructed via the inverse STFT of $M(t,f)\cdot X(t,f)$.
+
+Two modes are supported: a stationary mode, which keeps the noise threshold fixed across the entire signal and is suitable for recordings with a consistent noise floor, and a non-stationary mode, which updates the noise estimate dynamically over time and is better suited for recordings with varying background noise.
+
+The noise cancellation stage led to a measurable improvement in diarization accuracy on the noisy recordings in this project. By suppressing spectral components that do not belong to speech, the subsequent VAD stage generates fewer false-alarm speech detections, and the MFCC features become more representative of the speaker's vocal tract characteristics rather than of the noise environment.
+
+\subsection{Voice Activity Detection}\label{sec:vad}
+The VAD stage removes non-speech regions before feature extraction and speaker clustering. The implemented VAD combines RMS energy, zero-crossing rate, and spectral flatness.
+
+The short-time energy of a frame is
+\begin{equation}
+E[n] = \sum_m x_n^2[m],
+\end{equation}
+
+where $x_n[m]$ denotes the samples in the $n$-th frame. The zero-crossing rate is
+\begin{equation}
+\text{ZCR} = \frac{1}{2}\sum_n |\operatorname{sgn}(x[n])-\operatorname{sgn}(x[n-1])|.
+\end{equation}
+
+High ZCR values often correspond to noise-like or unvoiced regions. Spectral flatness is also used to distinguish noise-like frames from speech-like frames. Applying noise cancellation before VAD reduces the energy and spectral flatness of background-noise frames, making the VAD decision boundary more reliable.
+
+The energy threshold is an absolute level ($-45$\,dBFS). In the original implementation, the result therefore depended on the recording level, and quiet recordings lost much of their speech. The revised implementation first scales the signal so that the 95th percentile of the frame RMS level lies at $-20$\,dBFS. The gain does not affect the MFCC features used later, because it only shifts the zeroth coefficient and the features are normalised to zero mean and unit variance.
+
+\subsection{MFCC Feature Extraction}
+Mel-Frequency Cepstral Coefficients (MFCCs) are extracted from speech frames. MFCCs approximate the frequency resolution of human hearing and are widely used in speaker recognition~\cite{rabiner}. The extraction process consists of framing, windowing, FFT, Mel filterbank analysis, logarithmic compression, and DCT. The cepstral coefficients are
+\begin{equation}
+c_m = \sum_{k=1}^{K}\log(S_k)\cos\left[m\left(k-\frac{1}{2}\right)\frac{\pi}{K}\right],
+\end{equation}
+
+where $S_k$ denotes the Mel filterbank energy. Delta and delta-delta coefficients are appended to include temporal dynamics. The resulting feature vector for each speech frame is of dimension $3\times M$, where $M$ is the number of cepstral coefficients.
+
+\subsection{Speaker Change Detection}
+Speaker change detection is performed using two complementary methods: sliding-window cosine distance and the Bayesian Information Criterion (BIC).
+
+\subsubsection{Cosine-Distance-Based Detection}
+Adjacent windows of MFCC feature vectors are compared using cosine distance:
+\begin{equation}
+d = 1-\frac{\mathbf{x}^\top\mathbf{y}}{\|\mathbf{x}\|\|\mathbf{y}\|},
+\end{equation}
+
+where $\mathbf{x}$ and $\mathbf{y}$ are the mean feature vectors of the left and right windows. Peaks in the cosine-distance curve are interpreted as candidate speaker boundaries.
+
+\subsubsection{Bayesian Information Criterion}\label{sec:bic}
+BIC evaluates whether a segment is better represented by one Gaussian model or by two separate Gaussian models~\cite{chen,kotti}. The BIC difference is
+\begin{equation}\label{eq:bic}
+\Delta\text{BIC} = -2\left[L(X_1)+L(X_2)-L(X)\right]+\lambda P\ln N,
+\end{equation}
+
+where $L(\cdot)$ denotes the maximised log-likelihood, $N$ is the number of frames in $X$, $P=D+D(D+1)/2$ is the number of parameters of one full-covariance Gaussian for $D$-dimensional features, and $\lambda$ controls the penalty strength. A speaker change is detected if $\Delta\text{BIC}<0$, meaning that splitting the segment into two Gaussian models provides a sufficient improvement in model fit to justify the additional complexity.
+
+\subsection{Segmentation, Representation, and Clustering}\label{sec:seg}
+Detected change points are converted into time-stamped segments. Very short segments are merged with a neighbouring segment: with the acoustically closest one if it is similar enough, and otherwise with the one separated by the shorter pause. In the revised implementation, each segment ends at its own last speech frame, so that a pause before a speaker change is not assigned to the preceding speaker. After segmentation, each segment is represented using summary statistics of its MFCC-based frame-level features.
+
+Let $S_i$ denote the set of speech frames belonging to segment $i$, and let $\mathbf{x}[n]$ be the MFCC-based feature vector at frame $n$. The mean vector of segment $i$ is computed as
+\begin{equation}
+\bm{\mu}_i = \frac{1}{N_i}\sum_{n\in S_i}\mathbf{x}[n],
+\end{equation}
+
+where $N_i$ is the number of frames in the segment. In addition to the mean, the standard deviation vector is also computed:
+\begin{equation}
+\bm{\sigma}_i = \sqrt{\frac{1}{N_i}\sum_{n\in S_i}(\mathbf{x}[n]-\bm{\mu}_i)^2}.
+\end{equation}
+
+The final segment-level descriptor is formed by concatenating the independently L2-normalised mean and standard deviation vectors:
+\begin{equation}
+\mathbf{r}_i = \left[\frac{\bm{\mu}_i}{\|\bm{\mu}_i\|_2}\,\middle\|\,\frac{\bm{\sigma}_i}{\|\bm{\sigma}_i\|_2}\right].
+\end{equation}
+
+This representation is more informative than using the mean alone. The mean vector captures the average spectral characteristics of a segment, while the standard deviation vector captures within-segment variability. Including both statistics improves the ability of the clustering stage to separate speakers whose average MFCC patterns may be similar but whose frame-level variation differs.
+
+Speaker labels are then assigned using either K-means or agglomerative clustering. In the K-means case, the segment descriptors $\mathbf{r}_i$ are clustered by minimising
+\begin{equation}
+J = \sum_{k=1}^{K}\sum_{\mathbf{r}_i\in C_k}\|\mathbf{r}_i-\mathbf{c}_k\|^2,
+\end{equation}
+
+where $C_k$ is cluster $k$, $\mathbf{c}_k$ is its centroid, and $K$ is the number of speakers. The number of clusters can be set manually when the number of speakers is known, or estimated using a dendrogram-based stopping criterion in agglomerative clustering.
+
+\subsection{Post-Processing}
+Post-processing is applied after segmentation and clustering in order to improve both speech-boundary quality and speaker-label consistency. First, low-energy regions are removed, short silent gaps are merged, and silence boundaries are refined. These steps reduce false speech regions and improve the alignment between predicted speaker intervals and actual speech activity. For noisy recordings, the upstream noise cancellation stage reduces the number of false-alarm segments that would otherwise need to be suppressed during this stage.
+
+In addition to silence refinement, the pipeline includes a speaker-flip smoothing step. This step targets short isolated label changes of the form
+\[
+A\rightarrow B\rightarrow A,
+\]
+
+where a very short segment assigned to speaker $B$ is surrounded by longer neighbouring segments assigned to speaker $A$. Such patterns often occur when the clustering stage briefly assigns a short uncertain region to the wrong speaker.
+
+The smoother checks whether the middle segment is shorter than a duration threshold, controlled by \texttt{flip\_threshold\_sec}. If the surrounding segments have the same speaker label and the middle segment is acoustically close enough to them, based on a cosine-divergence criterion controlled by \texttt{flip\_divergence\_min\_cosine}, the middle label is reassigned to the surrounding speaker. This correction is applied iteratively so that multiple isolated speaker flips can be removed from the final diarization output.
+
+Therefore, the post-processing stage has two complementary roles: refining speech boundaries and correcting short inconsistent speaker-label flips. The first role improves time alignment, while the second improves speaker-label stability across adjacent segments.
+
+\section{Neural Diarization Baselines}
+Two pretrained neural diarization systems were used as baselines: pyannote.audio and NVIDIA NeMo. Both systems were applied without domain-specific fine-tuning and were used to compare the classical MFCC-based pipeline against modern pretrained diarization approaches.
+
+The first neural baseline is the pretrained pyannote.audio speaker diarization pipeline. The model was obtained from HuggingFace and applied to each recording using the known or estimated number of speakers where appropriate. The input to the system is a mono 16\,kHz WAV file, and the output is a set of speaker-labelled time intervals.
+
+The second neural baseline is NVIDIA NeMo. In this project, NeMo was implemented using the \texttt{ClusteringDiarizer} module. Each input recording was converted to mono 16\,kHz WAV format using \texttt{ffmpeg}. A JSON manifest file was created for each recording, specifying the audio path and the known number of speakers. The NeMo output was exported in RTTM format and then converted to the same CSV format used by the rest of the evaluation pipeline.
+
+For all systems, the diarization output was converted into the common format:
+\begin{center}
+\texttt{start, end, speaker}.
+\end{center}
+
+Using a shared output format makes it possible to directly compare the classical pipeline, pyannote.audio, NVIDIA NeMo, and the Praat ground-truth annotations using the same evaluation script.
+
+\section{Evaluation Method}
+Each file must contain the columns \texttt{start}, \texttt{end}, and \texttt{speaker}. A third file, derived from the Praat TextGrid annotations, provides the ground-truth reference. The script first loads all diarization outputs, computes segment durations, and sorts the segments by start time.
+
+\subsection{Ground-Truth Comparison}
+Both the classical and neural outputs are independently compared against the Praat ground-truth CSV. For each predicted segment, the evaluation finds all overlapping ground-truth intervals and computes the speaker-label accuracy by matching predicted labels to ground-truth labels via maximum temporal overlap. This yields the time match ratio, the speaker match ratio, and the duration-weighted metrics in Table~\ref{tab:metrics}. The DER of Equation~\ref{eq:der} is not reported for this comparison; Section~\ref{sec:revised} reports it for public recordings.
+
+\subsection{Speaker Mapping}
+Since speaker labels are arbitrary, \texttt{SPEAKER\_00} from one system does not necessarily correspond to \texttt{SPEAKER\_00} from the other system. The evaluation script infers a speaker mapping by maximising total temporal overlap between pyannote speakers and classical speakers. Manual mapping can also be used if the speaker labels are known.
+
+\subsection{Time Overlap and Speaker Match}
+For each pyannote segment, the script finds overlapping classical segments. The overlap between two intervals is
+\begin{equation}
+O = \max(0,\min(e_1,e_2)-\max(s_1,s_2)),
+\end{equation}
+
+where $s_1,e_1$ and $s_2,e_2$ are the start and end times of the two segments. The overlap ratio is
+\begin{equation}
+R = \frac{O}{\min(D_p,D_c)},
+\end{equation}
+
+where $D_p$ is the pyannote segment duration and $D_c$ is the classical segment duration.
+
+\section{Experimental Results}\label{sec:results}
+\subsection{System Segment Summary}
+Table~\ref{tab:summary} provides an overview of the segment-level statistics for all three systems and the ground truth, as reported by the evaluation script. All results in this section refer to the recording of about 200\,s shown in Figure~\ref{fig:timeline} and were obtained with the original implementation of the classical pipeline.
+
+\begin{table}[ht]
+\centering
+\caption{System segment summary. The ground truth was annotated in Praat and contains 3 unique speakers (including overlap regions). All three diarization systems detected only 2 unique speaker labels, as none of them model overlapping speech.}\label{tab:summary}
+\small\setstretch{1}\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrrr}
+\toprule
+System & Segments & Total dur. (s) & Mean dur. (s) & Median dur. (s) & Unique speakers\\
+\midrule
+Ground Truth & 81 & 128.92 & 1.59 & 1.44 & 3\\
+Classical & 28 & 145.70 & 5.20 & 3.18 & 2\\
+Pyannote & 45 & 162.19 & 3.60 & 0.93 & 2\\
+NeMo & 68 & 142.26 & 2.09 & 1.93 & 2\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The classical pipeline produced only 28 segments compared to 81 in the ground truth, indicating significant under-segmentation: the BIC-based change detector merged many short speaker turns into longer single-speaker blocks. Pyannote produced 45 segments, also under-segmenting relative to ground truth ($-36$), but with a much shorter median segment duration (0.93\,s) than classical (3.18\,s), suggesting that pyannote captures more of the short turns. NeMo produced 68 segments, the closest in count to the ground truth, with segment durations broadly matching the ground-truth mean.
+
+\subsection{Ground-Truth Evaluation Metrics}
+Table~\ref{tab:metrics} reports the quantitative accuracy of each system against the Praat ground truth. Metrics are computed on non-overlap reference segments only; the 3 overlap-annotated ground-truth segments are reported separately.
+
+\begin{table}[ht]
+\centering
+\caption{Ground-truth evaluation metrics for all three systems (non-overlap segments). Time match and speaker match ratios are computed at the segment level; duration-weighted ratios weight each segment by its duration in the reference. Speaker mapping between predicted and ground-truth labels is inferred automatically by maximising temporal overlap. The three overlap-annotated ground-truth regions were excluded from the main quantitative metrics because the evaluated systems output a single active speaker label per time region.}\label{tab:metrics}
+\small\setstretch{1}
+\begin{tabular}{lrrr}
+\toprule
+Metric & Classical & Pyannote & NeMo\\
+\midrule
+Predicted total speech time (s) & 145.70 & 162.19 & 142.26\\
+Speech time difference vs.\ GT (s) & $+16.78$ & $+33.27$ & $+13.34$\\
+Predicted number of segments & 28 & 45 & 68\\
+Segment count difference vs.\ GT & $-53$ & $-36$ & $-13$\\
+\midrule
+Segment accuracy (non-overlap) & 78.2\% & 87.2\% & \textbf{91.0\%}\\
+Time match ratio (non-overlap) & 96.2\% & 98.7\% & \textbf{100.0\%}\\
+Speaker match ratio (non-overlap) & 78.2\% & 87.2\% & \textbf{91.0\%}\\
+\midrule
+Duration-weighted correct ratio & 73.1\% & 88.1\% & \textbf{93.7\%}\\
+Duration-weighted speaker mismatch & 15.7\% & 9.2\% & 2.5\%\\
+Duration-weighted time error & 1.7\% & 0.7\% & \textbf{0.0\%}\\
+\midrule
+Average overlap ratio & 89.8\% & 96.3\% & \textbf{98.1\%}\\
+Median overlap ratio & \textbf{100.0\%} & \textbf{100.0\%} & \textbf{100.0\%}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+NeMo achieved the highest accuracy across all primary metrics: 91.0\% segment accuracy, 100\% time match ratio, and a duration-weighted correct ratio of 93.7\%. Pyannote ranked second with 87.2\% segment accuracy and an 88.1\% duration-weighted correct ratio. The classical pipeline reached 78.2\% segment accuracy and 73.1\% duration-weighted correct ratio, performing the weakest of the three systems on this dataset. Pyannote's speaker confusion rate was 9.2\% of reference speech time, considerably lower than classical's 15.7\%.
+
+\subsection{Pairwise Model-vs-Model Metrics}
+Table~\ref{tab:pairwise} reports pairwise agreement metrics between the three diarization systems without reference to the ground truth. These metrics measure internal consistency between the systems.
+
+\begin{table}[ht]
+\centering
+\caption{Pairwise model-vs-model agreement metrics. The reference column indicates which system is treated as the reference in each comparison. Speaker mapping is inferred automatically.}\label{tab:pairwise}
+\small\setstretch{1}\setlength{\tabcolsep}{5pt}
+\begin{tabular}{llrrrr}
+\toprule
+Reference & Predicted & Time match & Speaker match & Dur.-wt.\ correct & Avg.\ overlap\\
+\midrule
+Classical & Pyannote & 100.0\% & 67.9\% & 67.3\% & 95.9\%\\
+Classical & NeMo & 100.0\% & 75.0\% & 34.7\% & 93.6\%\\
+Pyannote & NeMo & 100.0\% & 69.8\% & 36.7\% & 93.8\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The high time-match ratios (100\% when classical is the reference) confirm that all three systems detect speech activity in broadly the same regions. The lower speaker-match ratios, however, reveal that the systems disagree substantially on which speaker is active --- a pattern consistent with the ground-truth evaluation, which showed speaker confusion for all three systems, most of all for the classical pipeline (15.7\% of reference speech time, against 9.2\% for pyannote and 2.5\% for NeMo).
+
+\subsection{Timeline Agreement}
+The timeline agreement plot shows the ground-truth annotation, the classical output, the pyannote output, and the NeMo output on the same time axis, with speaker colours aligned via automatic mapping.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.95\linewidth]{timeline.png}
+\caption{Timeline of all systems against the Praat ground truth. Speaker colours are aligned via automatic overlap-based speaker mapping.}\label{fig:timeline}
+\end{figure}
+
+\subsection{Error Timelines}
+The error timeline plots show, for each system, whether each ground-truth segment is correctly labelled (green), a speaker mismatch (orange), or a time error / no match (red).
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}{0.95\linewidth}\centering\includegraphics[width=\linewidth]{error_classical.png}\caption{Classical pipeline vs.\ ground truth.}\end{subfigure}
+\begin{subfigure}{0.95\linewidth}\centering\includegraphics[width=\linewidth]{error_pyannote.png}\caption{Pyannote vs.\ ground truth.}\end{subfigure}
+\begin{subfigure}{0.95\linewidth}\centering\includegraphics[width=\linewidth]{error_nemo.png}\caption{NeMo vs.\ ground truth.}\end{subfigure}
+\caption{Error timelines for all three systems. Green = correct, orange = speaker mismatch, red = time error or no match, purple = overlap region in ground truth.}
+\end{figure}
+
+\subsection{Match-Type Pie Charts}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\linewidth]{match_types.png}
+\caption{Match-type distribution for all three systems against the Praat ground truth. NeMo shows the highest proportion of correct segments; the classical pipeline shows the largest proportion of speaker mismatches (17.3\%, against 11.1\% for pyannote and 8.6\% for NeMo).}\label{fig:pies}
+\end{figure}
+
+\section{Discussion}
+\subsection{Effect of Noise Cancellation}
+The pre-processing noise cancellation stage provided a measurable improvement in diarization quality for the noisier recordings in the dataset. Without it, the VAD stage incorrectly labels background noise bursts as speech, leading to spurious short segments that inflate the segment count and reduce the speaker match ratio. After spectral gating, the energy of stationary noise components is suppressed, and the MFCC features extracted from the remaining speech frames are more discriminative between speakers.
+
+However, aggressive noise gating introduces its own artefacts. When the gate threshold $\theta$ is set too high, low-energy speech (e.g., whispered or distant speech) can be partially attenuated, causing missed speech in the VAD stage. The sensitivity parameter $\theta$ was therefore tuned individually for each recording in this project. A single global threshold is unlikely to be optimal across all conditions. Section~\ref{sec:noisetest} measures the effect of this stage at known noise levels.
+
+\subsection{Classical Pipeline Performance}\label{sec:classical}
+The classical pipeline achieved 78.2\% segment accuracy and a duration-weighted correct ratio of 73.1\% against the Praat ground truth. Its time match ratio was 96.2\%, confirming that the VAD and change detection stages locate speech regions reliably. The main source of error was speaker confusion: 15.7\% of reference speech time was attributed to the wrong speaker. This is consistent with the known limitation of MFCC-based clustering, which assumes each speaker has a unimodal distribution in feature space and can conflate speakers whose vocal characteristics are similar under the recording conditions used.
+
+A notable artefact is under-segmentation: the classical pipeline produced only 28 segments compared to 81 in the ground truth, with a mean segment duration of 5.20\,s versus 1.59\,s for the ground truth. This indicates that the BIC penalty $\lambda$ was set too conservatively, causing the change detector to miss many short speaker turns. The practical consequence is that long segments of alternating speech were assigned to a single speaker label, which inflates the speaker-confusion contribution to total error time. Reducing $\lambda$ or combining BIC with a shorter cosine-distance sliding window would improve granularity at the cost of potentially over-segmenting long same-speaker turns. The merging of short segments (Section~\ref{sec:seg}) can have the same effect: a run of consecutive short segments is merged into one long segment, so change points that were detected are lost again.
+
+The classical pipeline also over-estimated total speech time by 16.8\,s ($+13.0\%$ of reference duration), which likely reflects the noise cancellation threshold not being set aggressively enough for some recordings, allowing residual noise frames to pass the VAD energy threshold. An error in the original implementation also contributed: the pause before a speaker change was assigned to the preceding speaker. This has been corrected in the revised implementation.
+
+The pipeline is interpretable because every stage can be inspected and tuned manually. Its additional weaknesses include:
+\begin{itemize}
+\item The BIC-based change detector uses full-covariance Gaussian models, which become unreliable for very short segments (less than $\sim$0.5\,s).
+\item The pipeline does not model overlapping speech: simultaneous speech from two speakers is assigned entirely to one speaker, contributing directly to confusion errors.
+\item MFCC features are sensitive to recording channel and room acoustics, so a clustering model tuned on one recording may not transfer well to another with different reverberation characteristics.
+\end{itemize}
+
+\subsection{Pyannote Performance and Contextualisation}
+Pyannote achieved 87.2\% segment accuracy and a duration-weighted correct ratio of 88.1\%, ranking second behind NeMo. Its time match ratio was 98.7\%, and its speaker confusion rate was 9.2\% of reference speech time --- lower than the classical pipeline's 15.7\%. The total speech time was over-estimated by 33.3\,s ($+25.8\%$ of reference duration), the largest over-estimation of the three systems. This suggests that pyannote's VAD is more sensitive to low-energy speech tails and background sounds under these recording conditions, assigning speech activity to regions that the Praat annotator marked as silence.
+
+Pyannote produced 45 segments (mean duration 3.60\,s), under-segmenting relative to ground truth ($-36$ segments). The median segment duration of 0.93\,s indicates that the distribution is skewed: a few very long segments pull the mean up, while most segments are short. This pattern is consistent with pyannote detecting the majority of short speaker turns correctly while occasionally producing very long segments where the segmentation model is uncertain.
+
+The strong speaker-match performance (87.2\%) despite the total speech time over-estimation suggests that pyannote's ECAPA-TDNN speaker embeddings correctly discriminate between speakers on these recordings. The domain mismatch concern raised in Section~\ref{sec:related}~\cite{indonesian} therefore appears to affect pyannote's speech duration estimation more than its speaker identity decisions on this particular dataset.
+
+Pyannote also produced 45 segments with a 100\% time match ratio when evaluated pairwise against classical (Table~\ref{tab:pairwise}), confirming that both systems detect speech in the same temporal regions even if their segment boundaries differ.
+
+\subsection{NeMo Performance}
+The NVIDIA NeMo baseline achieved the best results across the primary evaluation metrics. It reached 91.0\% segment accuracy, a 100.0\% time match ratio, and a duration-weighted correct ratio of 93.7\%. Its duration-weighted speaker mismatch was only 2.5\% of the reference speech time, which was substantially lower than both pyannote and the classical MFCC-based pipeline. The 100.0\% time match ratio indicates that every evaluable non-overlap ground-truth segment had a temporally overlapping NeMo prediction, while the average overlap ratio of 98.1\% shows that NeMo's predicted boundaries were closely aligned with the Praat annotations.
+
+In this project, NeMo was implemented using the \texttt{ClusteringDiarizer} module rather than an end-to-end Sortformer-style diarization model. The input recordings were converted to mono 16\,kHz WAV format, a JSON manifest was created, and the known number of speakers was provided to the clustering stage. Therefore, NeMo's performance should be interpreted as the result of a pretrained neural diarization pipeline with oracle speaker-count information, not as a fully blind speaker-count estimation system.
+
+NeMo produced 68 segments with a mean duration of 2.09\,s, which was closer to the ground-truth count of 81 segments than the outputs of pyannote or the classical pipeline. This suggests that the NeMo baseline captured short speaker turns more effectively and suffered less from under-segmentation. Its total speech time was still over-estimated by 13.3\,s, indicating that some predicted regions extended beyond the manually annotated speech boundaries or included low-energy speech tails and ambiguous boundary regions.
+
+Overall, the NeMo baseline provided the strongest agreement with the Praat ground truth in this experiment. However, because the number of speakers was supplied as known metadata, the result should not be interpreted as evidence that NeMo would perform equally well under fully unknown-speaker conditions. Instead, it shows that, under a controlled evaluation setup with known speaker count and common audio formatting, the NeMo clustering-based neural baseline produced the most accurate diarization output among the tested systems.
+
+\subsection{Comparison: Number of Segments and Speech Time}
+All three systems under-segment relative to the ground truth: classical ($-53$ segments), pyannote ($-36$), and NeMo ($-13$). NeMo therefore produced the segmentation structure closest to the manual Praat annotations, while the classical pipeline produced the coarsest segmentation. Since the speaker-match ratio is computed at the segment level, systems that merge multiple ground-truth segments into one long predicted segment inevitably produce lower accuracy scores, as a single merged segment can only be matched to one ground-truth speaker label. This structural bias particularly penalises the classical pipeline.
+
+In terms of total speech time, NeMo is the most accurate relative to ground truth ($+13.3$\,s, $+10.4\%$), followed by classical ($+16.8$\,s, $+13.0\%$), while pyannote over-estimates the most ($+33.3$\,s, $+25.8\%$). The pyannote over-estimation likely reflects a less conservative speech-activity boundary, where low-energy speech tails, background sounds, or ambiguous silence regions are labelled as speech. This could potentially be reduced by adjusting VAD onset and offset thresholds for these recording conditions.
+
+\section{Revised Implementation and Additional Evaluation}\label{sec:revised}
+After the original report, the project code was reviewed and reorganised into one tested package. The method did not change, but the review found errors that affect the output of the classical pipeline. The recording used in Section~\ref{sec:results} was not processed again, so the results in that section remain those of the original implementation.
+
+\subsection{Corrections to the Classical Pipeline}
+The following corrections change the diarization output:
+\begin{itemize}
+\item The loudness of the recording is normalised before the VAD (Section~\ref{sec:vad}).
+\item A segment ends at its own last speech frame instead of the first frame of the next segment (Section~\ref{sec:seg}). As a result, the length of the pauses is now also available when short segments are merged.
+\item Near the start and end of a recording, the BIC test split its window at a different frame from the one reported as the change point. The window is now always split at the candidate frame.
+\item The BIC test is skipped when a window has no more frames than features, because the covariance estimate is then singular and always indicates a change.
+\item The original script could append the covariance matrix to the segment descriptor without normalising it, so that it outweighed the mean and the standard deviation. The revised implementation uses the descriptor of Section~\ref{sec:seg} by default.
+\item Silence of up to 0.5\,s at the start or end of a recording is no longer labelled as speech.
+\end{itemize}
+
+\subsection{Evaluation on Public Recordings}
+The original and the revised implementation were compared on public recordings with reference labels: the first 306\,s of the AMI meeting ES2005a~\cite{ami,vbx,amisetup}, with four speakers, and thirteen 30\,s clips with two to four speakers from the pyannote.audio repository~\cite{pyannoterepo}. Both implementations received the true number of speakers. The DER includes overlapping speech and uses no collar. For the clips, it is averaged with the reference speech duration as the weight.
+
+\begin{table}[ht]
+\centering
+\caption{DER and its components (\%, lower is better) of the original and the revised classical pipeline on public recordings.}\label{tab:revised}
+\small\setstretch{1}
+\begin{tabular}{llrrrr}
+\toprule
+Recordings & Implementation & Miss\% & FA\% & Conf.\% & DER\%\\
+\midrule
+AMI ES2005a, 306\,s & Original & 62.5 & 0.9 & 8.5 & 72.0\\
+ & Revised & 34.9 & 2.2 & 23.1 & 60.3\\
+\midrule
+Thirteen 30\,s clips & Original & 60.0 & 5.3 & 11.7 & 77.0\\
+ & Revised & 34.7 & 19.0 & 24.3 & 78.0\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:revised} shows that the revised VAD misses much less speech. On the AMI meeting, this lowers the total error by almost 12 percentage points. On the short clips, the total error does not improve: the recovered speech is often assigned to the wrong speaker, and more non-speech is accepted. Once the speech is detected, separating speakers by their MFCC statistics is the main limitation of the classical pipeline. These recordings differ from the one in Section~\ref{sec:results} in speakers, recording level, and overlap, so the values cannot be compared with Table~\ref{tab:metrics}.
+
+\subsection{Effect of Noise Cancellation at Known Noise Levels}\label{sec:noisetest}
+To measure the effect of the noise cancellation stage, synthetic low-frequency noise was added to one of the 30\,s clips, which has two speakers. Each noise level was repeated with ten different noise signals. The noise cancellation used the same default settings throughout: stationary mode, with the noise floor taken from the quietest half second.
+
+\begin{table}[ht]
+\centering
+\caption{DER (\%, lower is better) of the revised classical pipeline with and without noise cancellation. Mean and standard deviation over ten noise signals per noise level.}\label{tab:noise}
+\small\setstretch{1}
+\begin{tabular}{lrr}
+\toprule
+Signal-to-noise ratio & Without cancellation & With cancellation\\
+\midrule
+No added noise & 56.6 & 56.7\\
+15\,dB & $73.2\pm4.0$ & $48.9\pm3.7$\\
+10\,dB & $76.0\pm4.7$ & $40.7\pm4.9$\\
+5\,dB & $74.9\pm3.7$ & $60.4\pm9.0$\\
+0\,dB & $73.2\pm3.5$ & $63.3\pm14.2$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Noise cancellation lowers the mean DER at every tested noise level, mainly because fewer non-speech frames are accepted as speech, and leaves the recording without added noise almost unchanged (Table~\ref{tab:noise}). The benefit is smaller and less stable at 5\,dB and 0\,dB. The error at 10\,dB is lower than without added noise, which shows how strongly the DER of a single short clip varies. The test therefore supports the direction of the effect, but not its exact size.
+
+\section{Conclusion}
+In this project, we implemented a classical MFCC-based diarization pipeline and compared it with two pretrained neural diarization systems, \texttt{pyannote.audio} and NVIDIA NeMo Diarization. A key contribution over a purely classical baseline is the integration of a spectral-gating noise cancellation stage, which improved the accuracy of the VAD and speaker clustering stages on noisy real-world recordings.
+
+All systems were evaluated on short voice recordings collected by the authors in Turkish and clipped AMI recordings, with ground-truth speaker labels produced in Praat. The results show a clear ranking: NeMo achieved the best accuracy (91.0\% segment accuracy, 93.7\% duration-weighted correct ratio), followed by pyannote (87.2\%, 88.1\%), while the classical pipeline performed weakest (78.2\%, 73.1\%). All three systems under-segmented relative to the ground truth, with NeMo producing the segment count closest to the reference ($-13$ vs.\ $-36$ for pyannote and $-53$ for classical).
+
+The classical pipeline demonstrated reliable speech activity detection (96.2\% time match ratio) but suffered from under-segmentation (only 28 segments vs.\ 81 in the ground truth) and moderate speaker confusion (15.7\% of reference speech time). Both issues are addressable through parameter tuning --- reducing the BIC penalty $\lambda$ and lowering the cosine-distance change threshold --- without requiring any retraining.
+
+The revised implementation corrects several errors in the classical pipeline. On public recordings, it misses far less speech, which lowers the DER on an AMI meeting from 72.0\% to 60.3\% but does not improve it on short clips. Speaker confusion remains the main weakness, so better speaker features would probably help the classical pipeline more than further tuning of the speech detection.
+
+The project demonstrates the practical trade-offs between the two paradigms. Classical systems are easier to understand, tune, and deploy with limited computational resources, but their accuracy is bounded by the expressiveness of hand-crafted features and statistical models. Neural systems can be more accurate when well-matched to the target domain, but are sensitive to domain mismatch, overlapping speech, and evaluation protocol choices. For out-of-domain or low-resource scenarios, the classical pipeline with carefully tuned noise cancellation and BIC parameters can be a competitive alternative to neural systems that were not fine-tuned on similar data.
+
+\newpage
+\begin{thebibliography}{99}
+\bibitem{chen} S. Chen and P. Gopalakrishnan, ``Speaker change detection via Bayesian Information Criterion,'' \emph{Proc. DARPA Broadcast News Transcription and Understanding Workshop}, 1998.
+\bibitem{ecapa} B. Desplanques, J. Thienpondt, and K. Demuynck, ``ECAPA-TDNN: Emphasized channel attention, propagation and aggregation in TDNN based speaker verification,'' \emph{Proc. Interspeech}, 2020.
+\bibitem{pyannote} H. Bredin, ``pyannote.audio: neural building blocks for speaker diarization,'' \emph{Proc. ICASSP}, 2020.
+\bibitem{pyannote21} H. Bredin, ``pyannote.audio 2.1 speaker diarization pipeline: principle, benchmark, and recipe,'' \emph{Proc. Interspeech}, 2023.
+\bibitem{modelcard} H. Bredin, ``pyannote/speaker-diarization-3.1,'' HuggingFace model card, 2024. \url{https://huggingface.co/paris-iea/speaker-diarization}
+\bibitem{evalblog} pyannoteAI, ``How to evaluate speaker diarization performance,'' pyannoteAI Blog, 2024. \url{https://www.pyannote.ai/blog/how-to-evaluate-speaker-diarization-performance}
+\bibitem{sortformer} T. J. Park et al., ``Sortformer: Seamless integration of speaker diarization and ASR by bridging timestamps and tokens,'' \emph{arXiv:2409.06656}, 2024.
+\bibitem{streaming} I. Medennikov et al., ``Streaming Sortformer: Speaker cache-based online speaker diarization with arrival-time ordering,'' \emph{Proc. Interspeech}, 2025.
+\bibitem{nvidiacard} NVIDIA, ``nvidia/diar\_streaming\_sortformer\_4spk-v2.1,'' HuggingFace model card, 2025. \url{https://huggingface.co/nvidia/diar_streaming_sortformer_4spk-v2.1}
+\bibitem{benchmarking} L. A. Lanzendörfer et al., ``Benchmarking diarization models,'' \emph{arXiv:2509.26177}, 2025.
+\bibitem{indonesian} M. Daffa'i Rafi Prasetyo et al., ``Domain adaptation of the pyannote diarization pipeline for conversational Indonesian audio,'' \emph{arXiv:2601.03684}, 2026.
+\bibitem{kotti} M. Kotti, E. Benetos, and C. Kotropoulos, ``Computationally efficient and robust BIC-based speaker segmentation,'' \emph{IEEE Transactions on Audio, Speech, and Language Processing}, 2008.
+\bibitem{rabiner} L. Rabiner and B.-H. Juang, \emph{Fundamentals of Speech Recognition}, Prentice Hall, 1993.
+\bibitem{jurafsky} D. Jurafsky and J. H. Martin, \emph{Speech and Language Processing}, 3rd ed., draft version.
+\bibitem{noisereduce} T. Sainburg, ``Noisereduce: Noise reduction in python using spectral gating,'' \emph{Scientific Reports}, 2025. \url{https://github.com/timsainb/noisereduce}
+\bibitem{classrooms} Anonymous, ``Multi-stage speaker diarization for noisy classrooms,'' \emph{arXiv:2505.10879}, 2025.
+\bibitem{praat} P. Boersma and D. Weenink, ``Praat: doing phonetics by computer,'' version 6.x, \url{https://www.praat.org}, 2024.
+\bibitem{ami} J. Carletta et al., ``The AMI meeting corpus: A pre-announcement,'' \emph{Proc. MLMI}, 2005. \url{https://groups.inf.ed.ac.uk/ami/corpus/}
+\bibitem{vbx} BUTSpeechFIT, ``VBx,'' GitHub repository (source of the ES2005a audio). \url{https://github.com/BUTSpeechFIT/VBx}
+\bibitem{amisetup} BUTSpeechFIT, ``AMI diarization setup,'' GitHub repository (source of the ES2005a reference labels). \url{https://github.com/BUTSpeechFIT/AMI-diarization-setup}
+\bibitem{pyannoterepo} pyannote, ``pyannote.audio,'' GitHub repository (test and sample recordings). \url{https://github.com/pyannote/pyannote-audio}
+\end{thebibliography}
+\end{document}

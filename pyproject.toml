@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ee578-speaker-diarization"
+description = "Classical MFCC-based speaker diarization compared with pyannote.audio and NVIDIA NeMo"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Mert Karahan" }, { name = "Yusuf Ali Gündoğdu" }]
+dynamic = ["version"]
+dependencies = [
+    "librosa>=0.10.2",
+    "matplotlib>=3.8",
+    "noisereduce>=3.0.3",
+    "numpy>=1.26",
+    "pandas>=2.1",
+    "PyYAML>=6.0",
+    "scikit-learn>=1.4",
+    "scipy>=1.11",
+    "soundfile>=0.12",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "ruff>=0.5"]
+
+[project.scripts]
+diarize = "ee578_diarization.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "ee578_diarization.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+ignore = ["B905"]

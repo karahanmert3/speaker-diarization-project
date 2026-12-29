@@ -1,0 +1,52 @@
+# Default settings of the classical pipeline. Every parameter is listed here.
+# Remove a line to fall back to the same default in pipeline.py.
+
+noise_cancellation:
+  denoise: false                  # true for noisy recordings, or use configs/noisy.yaml
+  denoise_mode: stationary        # stationary | non-stationary
+  denoise_strength: 0.8           # 0 to 1
+  denoise_threshold: 1.5          # theta in the report; higher also removes quiet speech
+  denoise_noise_region: null      # [start, end] in s; null = quietest half second
+
+preprocessing:
+  level_target_db: -20.0          # level of the loud frames in dBFS; null = keep as recorded
+
+voice_activity_detection:
+  vad_energy_threshold_db: -45.0  # frames below this level are silence
+  vad_zcr_threshold: 0.12
+
+features:
+  n_mfcc: 13
+  use_delta: true                 # adds delta and delta-delta: 3 x 13 = 39 features
+
+change_detection:
+  change_detection_method: both   # cosine | bic | both
+  cosine_window_size: 30          # frames on each side (1 frame = 10 ms)
+  cosine_threshold: 0.33
+  peak_min_distance_sec: 0.6
+  prominence: 0.07
+  bic_penalty: 1.0                # lambda in the report; lower = more change points
+  two_pass: true                  # search long segments again with the settings below
+  long_seg_sec: 15.0
+  second_pass_window: 20
+  second_pass_threshold: 0.25
+  second_pass_gap_sec: 0.2
+
+segmentation:
+  internal_pause_merge_sec: 0.5   # pauses up to this long do not split a turn
+  min_segment_duration: 0.8       # shorter segments are merged with a neighbour
+  merge_similarity_threshold: 0.15
+
+clustering:
+  n_speakers: 2                   # null = estimate (agglomerative only)
+  clustering_method: kmeans       # kmeans | agglomerative
+  distance_threshold: 0.5         # agglomerative cut when n_speakers is null
+  use_covariance: false           # report eq. 11 uses mean and standard deviation only
+
+post_processing:
+  flip_threshold_sec: 0.8         # correct A-B-A flips when B is at most this long
+  flip_divergence_min_cosine: 0.20
+  postprocess_silence: true
+  post_energy_floor_db: -55.0
+  post_min_part_duration: 0.20
+  post_max_internal_silence_sec: 1.5

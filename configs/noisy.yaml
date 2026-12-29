@@ -1,0 +1,9 @@
+# Noisy recordings: spectral gating before the VAD. Everything else keeps its default.
+# The report tuned the threshold for each recording, so listen to the result first:
+#   diarize denoise data/raw/recording.wav --threshold 1.5
+
+noise_cancellation:
+  denoise: true
+  denoise_mode: stationary        # use non-stationary if the background changes a lot
+  denoise_strength: 0.8
+  denoise_threshold: 1.5
